@@ -1,15 +1,32 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+export type ProviderNameMatcher = string | Iterable<string> | (() => Iterable<string>);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function matchesProviderName(candidate: string, matcher: ProviderNameMatcher): boolean {
+  const normalizedCandidate = candidate.trim().toLowerCase();
+  if (typeof matcher === "string") {
+    return normalizedCandidate === matcher.trim().toLowerCase();
+  }
+  const names = typeof matcher === "function" ? matcher() : matcher;
+  for (const name of names) {
+    if (normalizedCandidate === name.trim().toLowerCase()) return true;
+  }
+  return false;
+}
+
 function isResponsesModel(
   model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api"> | null | undefined,
-  providerName: string,
+  providerNames: ProviderNameMatcher,
 ): boolean {
-  return model?.provider.trim().toLowerCase() === providerName.trim().toLowerCase()
-    && model.api.toLowerCase().includes("responses");
+  return Boolean(
+    model
+    && matchesProviderName(model.provider, providerNames)
+    && model.api.toLowerCase().includes("responses"),
+  );
 }
 
 /**
@@ -21,9 +38,9 @@ function isResponsesModel(
 export function rewriteCodexCompatibleToolPayload(
   payload: unknown,
   model: Pick<NonNullable<ExtensionContext["model"]>, "provider" | "api"> | null | undefined,
-  providerName: string,
+  providerNames: ProviderNameMatcher,
 ): unknown | undefined {
-  if (!isResponsesModel(model, providerName) || !isRecord(payload) || !Array.isArray(payload.tools)) {
+  if (!isResponsesModel(model, providerNames) || !isRecord(payload) || !Array.isArray(payload.tools)) {
     return undefined;
   }
 
@@ -37,7 +54,10 @@ export function rewriteCodexCompatibleToolPayload(
   return changed ? { ...payload, tools } : undefined;
 }
 
-export function registerCodexCompatiblePayloadAdapter(pi: ExtensionAPI, providerName: string): void {
+export function registerCodexCompatiblePayloadAdapter(
+  pi: ExtensionAPI,
+  providerNames: ProviderNameMatcher,
+): void {
   pi.on("before_provider_request", (event, ctx) =>
-    rewriteCodexCompatibleToolPayload(event.payload, ctx.model, providerName));
+    rewriteCodexCompatibleToolPayload(event.payload, ctx.model, providerNames));
 }

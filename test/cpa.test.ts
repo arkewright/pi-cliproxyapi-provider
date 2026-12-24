@@ -5,6 +5,31 @@ import { parseCpaModelsResponse, modelsEndpoint, fetchCpaModels } from "../src/c
 test("builds the OpenAI-compatible models endpoint from a /v1 base URL", () => {
   assert.equal(modelsEndpoint("http://localhost:8317/v1"), "http://localhost:8317/v1/models");
   assert.equal(modelsEndpoint("http://localhost:8317/v1/"), "http://localhost:8317/v1/models");
+  assert.equal(modelsEndpoint("http://localhost:8317/v1", "google-generative-ai"), "http://localhost:8317/v1beta/models");
+  assert.equal(modelsEndpoint("http://localhost:8317/v1beta", "google-generative-ai"), "http://localhost:8317/v1beta/models");
+  assert.equal(modelsEndpoint("http://localhost:8317", "anthropic-messages"), "http://localhost:8317/v1/models");
+});
+
+test("parses Gemini /v1beta/models responses and strips models/ prefixes", () => {
+  const models = parseCpaModelsResponse({
+    models: [
+      {
+        name: "models/gemini-4-carbon",
+        displayName: "Gemini 4 Carbon",
+        supportedGenerationMethods: ["generateContent"],
+      },
+      {
+        name: "models/text-embedding-004",
+        supportedGenerationMethods: ["embedContent"],
+      },
+      {
+        name: "gemini-helium",
+      },
+    ],
+  });
+
+  assert.deepEqual(models.map((model) => model.id), ["gemini-4-carbon", "gemini-helium"]);
+  assert.equal(models[0]?.owned_by, "google");
 });
 
 test("parses /v1/models responses and keeps only model entries with IDs", () => {

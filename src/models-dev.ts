@@ -1,8 +1,10 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import type { ModelsDevCatalog, ModelsDevMetadata } from "./types.ts";
 import { withNetworkTimeout } from "./network.ts";
 
 export const MODELS_DEV_URL = "https://models.dev/api.json";
+
+const bundledCatalogCache = new Map<string, { mtimeMs: number; promise: Promise<ModelsDevCatalog> }>();
 
 function isMetadata(value: unknown): value is ModelsDevMetadata {
   return !!value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string";
@@ -54,5 +56,17 @@ export function hasSourceProviderMetadata(catalog: ModelsDevCatalog): boolean {
 }
 
 export async function readBundledModelsDevFallback(path: string): Promise<ModelsDevCatalog> {
-  return parseModelsDevCatalog(JSON.parse(await readFile(path, "utf8")));
+  const fileStat = await stat(path);
+  const cached = bundledCatalogCache.get(path);
+  if (cached && cached.mtimeMs === fileStat.mtimeMs) {
+    return cached.promise;
+  }
+  const promise = readFile(path, "utf8")
+    .then((raw) => parseModelsDevCatalog(JSON.parse(raw)))
+    .catch((error) => {
+      bundledCatalogCache.delete(path);
+      throw error;
+    });
+  bundledCatalogCache.set(path, { mtimeMs: fileStat.mtimeMs, promise });
+  return promise;
 }

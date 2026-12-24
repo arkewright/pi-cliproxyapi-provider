@@ -1,4 +1,5 @@
-import { cpaModelsCachePath, discoveryHeaders, modelsDevCachePath } from "./discovery.ts";
+import { providerCacheKey } from "./config.ts";
+import { cpaModelsCachePath, discoveryHeaders, hasConfiguredAuthHeader, modelsDevCachePath } from "./discovery.ts";
 import { readCache, writeCache, type CacheEnvelope } from "./cache.ts";
 import { fetchCpaModels, parseCpaModelsCache, type CpaModel } from "./cpa.ts";
 import { fetchModelsDevCatalog, hasSourceProviderMetadata, parseModelsDevCatalog, readBundledModelsDevFallback } from "./models-dev.ts";
@@ -34,7 +35,7 @@ export interface CatalogRefreshResult {
 
 export interface ProviderCatalogOptions {
   config: CpaProviderConfig;
-  gpt56ContextWindow: Gpt56ContextWindowMode;
+  gpt56ContextWindow?: Gpt56ContextWindowMode;
   bundledModelsDevPath: string;
   backgroundTimeoutMs?: number;
   manualTimeoutMs?: number;
@@ -70,13 +71,90 @@ export class ProviderCatalog {
   private readonly options: ProviderCatalogOptions;
 
   constructor(options: ProviderCatalogOptions) {
-    this.options = options;
+    this.options = { ...options };
+  }
+
+  getConfig(): CpaProviderConfig {
+    return this.options.config;
+  }
+
+  updateConfig(nextConfig: CpaProviderConfig): CatalogSnapshot | undefined {
+    const prevModelsDev = this.options.config.modelsDevEnabled;
+    this.options.config = nextConfig;
+    if (nextConfig.gpt56ContextWindow !== undefined) {
+      this.options.gpt56ContextWindow = nextConfig.gpt56ContextWindow;
+    }
+    if (!this.snapshot) return undefined;
+    if (prevModelsDev && !nextConfig.modelsDevEnabled) {
+      return this.setSnapshot(
+        this.snapshot.cpaModels,
+        this.snapshot.cpaUpdatedAt,
+        {},
+        undefined,
+        "disabled",
+      );
+    }
+    return this.setSnapshot(
+      this.snapshot.cpaModels,
+      this.snapshot.cpaUpdatedAt,
+      this.snapshot.metadata,
+      this.snapshot.metadataUpdatedAt,
+      this.snapshot.metadataSource,
+    );
+  }
+
+  async reloadWithConfig(nextConfig: CpaProviderConfig): Promise<CatalogSnapshot> {
+    const prevConfig = this.options.config;
+    const cacheKeyChanged = providerCacheKey(prevConfig) !== providerCacheKey(nextConfig);
+    const modelsDevChanged = prevConfig.modelsDevEnabled !== nextConfig.modelsDevEnabled;
+    this.options.config = nextConfig;
+    if (nextConfig.gpt56ContextWindow !== undefined) {
+      this.options.gpt56ContextWindow = nextConfig.gpt56ContextWindow;
+    }
+    if (!this.snapshot || cacheKeyChanged) {
+      return this.load();
+    }
+    if (modelsDevChanged) {
+      const metadataSnapshot = await this.loadMetadata();
+      return this.setSnapshot(
+        this.snapshot.cpaModels,
+        this.snapshot.cpaUpdatedAt,
+        metadataSnapshot.data,
+        metadataSnapshot.fetchedAt,
+        metadataSnapshot.source,
+      );
+    }
+    return this.setSnapshot(
+      this.snapshot.cpaModels,
+      this.snapshot.cpaUpdatedAt,
+      this.snapshot.metadata,
+      this.snapshot.metadataUpdatedAt,
+      this.snapshot.metadataSource,
+    );
+  }
+
+  async reloadMetadataFromCache(): Promise<CatalogSnapshot> {
+    const current = this.snapshot ?? await this.load();
+    const metadataSnapshot = await this.loadMetadata();
+    return this.setSnapshot(
+      current.cpaModels,
+      current.cpaUpdatedAt,
+      metadataSnapshot.data,
+      metadataSnapshot.fetchedAt,
+      metadataSnapshot.source,
+    );
   }
 
   async load(): Promise<CatalogSnapshot> {
     const cpaCache = await readCache(cpaModelsCachePath(this.options.config), parseCpaModelsCache);
     const metadataSnapshot = await this.loadMetadata();
-    return this.setSnapshot(cpaCache?.data ?? [], cpaCache?.fetchedAt, metadataSnapshot.data, metadataSnapshot.fetchedAt, metadataSnapshot.source);
+    return this.setSnapshot(
+      cpaCache?.data ?? [],
+      cpaCache?.fetchedAt,
+      metadataSnapshot.data,
+      metadataSnapshot.fetchedAt,
+      metadataSnapshot.source,
+    );
   }
 
   async refresh(
@@ -108,6 +186,10 @@ export class ProviderCatalog {
 
   current(): CatalogSnapshot | undefined {
     return this.snapshot;
+  }
+
+  private effectiveContextWindowMode(): Gpt56ContextWindowMode {
+    return this.options.gpt56ContextWindow ?? this.options.config.gpt56ContextWindow ?? "canonical";
   }
 
   private async waitForActiveRefresh(signal?: AbortSignal): Promise<CatalogRefreshResult> {
@@ -153,12 +235,22 @@ export class ProviderCatalog {
     let metadataSource = current.metadataSource;
 
     const models: SourceRefreshResult = { attempted: target !== "metadata", updated: false, changed: false };
-    const metadataResult: SourceRefreshResult = { attempted: target !== "models" && this.options.config.modelsDevEnabled, updated: false, changed: false };
+    const metadataResult: SourceRefreshResult = {
+      attempted: target !== "models" && this.options.config.modelsDevEnabled,
+      updated: false,
+      changed: false,
+    };
 
     if (models.attempted) {
       try {
-        const requiresKey = this.options.config.authRequired && this.options.config.authHeader;
-        const apiKey = requiresKey ? await getDiscoveryApiKey?.() : undefined;
+        const apiInterface = this.options.config.apiInterface ?? "auto";
+        const hasHeaderAuth = hasConfiguredAuthHeader(this.options.config.headers);
+        const needsNativeProtocolKey =
+          (apiInterface === "anthropic-messages" || apiInterface === "google-generative-ai")
+          && !hasHeaderAuth;
+        const requiresKey = this.options.config.authRequired
+          && (this.options.config.authHeader || needsNativeProtocolKey);
+        const apiKey = this.options.config.authRequired ? await getDiscoveryApiKey?.() : undefined;
         if (requiresKey && !apiKey) {
           throw new Error("CPA discovery requires a resolved credential");
         }
@@ -167,6 +259,7 @@ export class ProviderCatalog {
           discoveryHeaders(this.options.config, apiKey),
           mode === "background" ? this.options.backgroundTimeoutMs ?? 2_000 : this.options.manualTimeoutMs ?? 10_000,
           signal,
+          apiInterface,
         );
         if (mode === "background" && current.cpaModels.length > 0 && fresh.length === 0) {
           throw new Error("CPA automatic discovery returned no models; retained the last successful snapshot");
@@ -221,20 +314,22 @@ export class ProviderCatalog {
     metadataUpdatedAt: number | undefined,
     metadataSource: MetadataSource,
   ): CatalogSnapshot {
+    const gpt56ContextWindow = this.effectiveContextWindowMode();
     this.snapshot = {
       cpaModels,
       cpaUpdatedAt,
       metadata,
       metadataUpdatedAt,
       metadataSource,
-      gpt56ContextWindow: this.options.gpt56ContextWindow,
+      gpt56ContextWindow,
       built: buildProviderModels(
         cpaModels,
         metadata,
         this.options.config.modelAliases,
-        this.options.gpt56ContextWindow,
+        gpt56ContextWindow,
         this.options.config.modelOverrides,
         this.options.config.metadataFallbackProvider,
+        this.options.config.apiInterface ?? "auto",
       ),
     };
     return this.snapshot;

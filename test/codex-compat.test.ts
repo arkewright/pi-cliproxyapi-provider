@@ -42,3 +42,24 @@ test("does not allocate a replacement when function tools already use null stric
 
   assert.equal(rewriteCodexCompatibleToolPayload(payload, cpaResponsesModel, "cpa"), undefined);
 });
+
+test("matches any configured multi-provider name via iterable or dynamic getter", () => {
+  const payload = { tools: [{ type: "function", name: "test" }] };
+  const activeProviders = ["cpa", "cpb", "cpc"];
+
+  const cpbRewritten = rewriteCodexCompatibleToolPayload(
+    payload,
+    { provider: "cpb", api: "openai-responses" },
+    () => activeProviders,
+  ) as { tools: Array<Record<string, unknown>> };
+  assert.equal(cpbRewritten.tools[0]?.strict, null);
+
+  assert.equal(
+    rewriteCodexCompatibleToolPayload(
+      payload,
+      { provider: "cpd", api: "openai-responses" },
+      () => activeProviders,
+    ),
+    undefined,
+  );
+});

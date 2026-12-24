@@ -1,22 +1,24 @@
-import type { ProviderModelConfigLike } from "./types.ts";
+import type { ProviderApiInterface, ProviderModelConfigLike } from "./types.ts";
 
 export interface ModelApiContext {
   availableModelId: string;
   metadataModelId?: string;
 }
 
-const GPT_5_3_CODEX_MODEL = /^gpt-5\.3-codex(?:-|$)/;
-const GPT_5_3_CODEX_SPARK_MODEL = /^gpt-5\.3-codex-spark$/;
-const GPT_5_4_PLUS_MODEL = /^gpt-5\.[4-9](?:\.\d+)?(?:-|$)/;
-const GPT_5_4_MODEL = /^gpt-5\.4$/;
-const GPT_5_4_OR_GPT_5_5_MODEL = /^gpt-5\.[45](?:-|$)/;
-const GPT_5_5_MODEL = /^gpt-5\.5$/;
-const PRO_MODEL = /-pro$/;
-const GPT_5_6_CYBER_MODEL = /^gpt-5\.6-cyber$/;
-const GPT_5_6_MODEL = /^gpt-5\.6(?:-|$)/;
-const GPT_6_1_MODEL = /^gpt-6\.1(?:-|$)/;
-const GPT_6_MODEL = /^gpt-6(?:\.\d+)?(?:-|$)/;
-const CLAUDE_MODEL = /^claude(?:-|$)/;
+const GPT_5_3_CODEX_MODEL = /^gpt-5\.3-codex(?:-|$)/i;
+const GPT_5_3_CODEX_SPARK_MODEL = /^gpt-5\.3-codex-spark$/i;
+const GPT_5_4_PLUS_MODEL = /^gpt-5\.[4-9](?:\.\d+)?(?:-|$)/i;
+const GPT_5_4_MODEL = /^gpt-5\.4$/i;
+const GPT_5_4_OR_GPT_5_5_MODEL = /^gpt-5\.[45](?:-|$)/i;
+const GPT_5_5_MODEL = /^gpt-5\.5$/i;
+const PRO_MODEL = /-pro$/i;
+const GPT_5_6_CYBER_MODEL = /^gpt-5\.6-cyber$/i;
+const GPT_5_6_MODEL = /^gpt-5\.6(?:-|$)/i;
+const GPT_6_1_MODEL = /^gpt-6\.1(?:-|$)/i;
+const GPT_6_MODEL = /^gpt-6(?:\.\d+)?(?:-|$)/i;
+const CLAUDE_MODEL = /^claude(?:-|$)/i;
+const GEMINI_MODEL = /^gemini(?:-|$)/i;
+const GROK_MODEL = /^grok(?:-|$)/i;
 
 /**
  * Pi's conservative context windows for the Codex Responses families, taken
@@ -96,21 +98,34 @@ export function isClaudeModel(context: ModelApiContext): boolean {
   return matchesModelId(context, CLAUDE_MODEL);
 }
 
+export function isGeminiModel(context: ModelApiContext): boolean {
+  return matchesModelId(context, GEMINI_MODEL);
+}
+
+export function isGrokModel(context: ModelApiContext): boolean {
+  return matchesModelId(context, GROK_MODEL);
+}
+
 /**
- * Select a model-level API when a mixed CLIProxyAPI catalog cannot share the
- * provider default.
+ * Select a model-level API for a provider catalog.
  *
- * - Codex GPT models (`gpt-5.3-codex`, `gpt-5.4` and later, `gpt-6-astra`)
- *   use the Responses API so Pi receives the Responses usage shape needed for
- *   token-cost accounting. CLIProxyAPI serves these from Codex OAuth
- *   credentials, whose upstream is Responses-only.
- * - Claude models use the Anthropic Messages API, which CLIProxyAPI serves
- *   faithfully at `/v1/messages`. The Chat Completions shape cannot represent
- *   signed thinking blocks or per-turn thinking effort, so routing Claude
- *   through it drops signatures and breaks multi-turn reasoning replay.
+ * When `apiInterface` is pinned (anything other than `"auto"`), every model in
+ * that provider uses the pinned API interface directly.
+ *
+ * In `"auto"` mode:
+ * - Codex GPT models (`gpt-5.3-codex`, `gpt-5.4`+, `gpt-6*`) and Grok models
+ *   (`grok-*`) use `openai-responses`.
+ * - Claude models (`claude-*`) use `anthropic-messages` (`/v1/messages`).
+ * - Gemini models (`gemini-*`) use `google-generative-ai` (`/v1beta`).
+ * - Remaining models use the provider default (`openai-completions`).
  */
-export function getModelApiOverride(context: ModelApiContext): ProviderModelConfigLike["api"] | undefined {
-  if (isCodexResponsesModel(context)) return "openai-responses";
+export function getModelApiOverride(
+  context: ModelApiContext,
+  apiInterface: ProviderApiInterface = "auto",
+): ProviderModelConfigLike["api"] | undefined {
+  if (apiInterface !== "auto") return apiInterface;
+  if (isCodexResponsesModel(context) || isGrokModel(context)) return "openai-responses";
   if (isClaudeModel(context)) return "anthropic-messages";
+  if (isGeminiModel(context)) return "google-generative-ai";
   return undefined;
 }

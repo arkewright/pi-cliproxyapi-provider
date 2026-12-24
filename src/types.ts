@@ -2,6 +2,18 @@ import type { Api, Model, ThinkingLevelMap } from "@earendil-works/pi-ai";
 
 export type InputModality = "text" | "image";
 
+export type Gpt56ContextWindowMode = "canonical" | "full";
+
+export const PROVIDER_API_INTERFACES = [
+  "auto",
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+] as const;
+
+export type ProviderApiInterface = (typeof PROVIDER_API_INTERFACES)[number];
+
 export interface ProviderModelOverride {
   reasoning?: boolean;
   contextWindow?: number;
@@ -20,12 +32,16 @@ export type ProviderModelOverrideLayers = Record<string, ProviderModelOverrideLa
 export interface CpaProviderConfig {
   providerName: string;
   baseUrl: string;
+  apiInterface?: ProviderApiInterface;
   authRequired: boolean;
   apiKey?: string;
   authHeader: boolean;
   headers: Record<string, string>;
   modelsDevEnabled: boolean;
   metadataFallbackProvider: string | null;
+  gpt56ContextWindow?: Gpt56ContextWindowMode;
+  showStrictMode?: boolean;
+  disabledModels?: string[];
   modelAliases: Record<string, string>;
   modelOverrides: ProviderModelOverrides;
 }

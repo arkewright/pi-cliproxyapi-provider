@@ -1,23 +1,23 @@
 # Pi CLIProxyAPI Provider
 
-This context defines the language for the pi package that registers one CLIProxyAPI instance as a pi model provider. It keeps the proxy's available model IDs separate from the metadata used to describe them in pi.
+This context defines the language for the pi package that registers one or more CLIProxyAPI providers as pi model providers. It keeps each provider's available model IDs separate from the metadata used to describe them in pi.
 
 ## Language
 
 **CLIProxyAPI instance**:
-One OpenAI-compatible CLIProxyAPI server at a single base URL. The package supports one instance in v1.
+One CLIProxyAPI server at a base URL exposing OpenAI, Gemini (`/v1beta`), Anthropic (`/v1/messages`), Codex/Grok (`/v1/responses`), or mixed compatible API interfaces.
 _Avoid_: Backend, proxy group, provider fleet
 
 **provider name**:
-The pi registry name for the CLIProxyAPI instance, defaulting to `cpa`. Users may change it, but one configured instance has one provider name.
+The pi registry name for an isolated CLIProxyAPI provider configuration (such as `cpa`, `cpb`, `cpc`), defaulting to `cpa`. Each configured provider has an isolated endpoint, API interface, authentication, model filter, and options.
 _Avoid_: Instance name, package name
 
 **model discovery endpoint**:
-The OpenAI-compatible `GET <baseUrl>/models` endpoint on the CLIProxyAPI instance. It is the only source of available models in v1.
+The `GET <baseUrl>/models` (or `GET <root>/v1beta/models` when pinned to `google-generative-ai`) endpoint on the CLIProxyAPI instance.
 _Avoid_: Management API, config API
 
 **available model**:
-A model ID returned by the model discovery endpoint. The package registers every available model in v1.
+A model ID returned by the model discovery endpoint. Newly discovered models default to enabled unless listed in the provider's `disabledModels` denylist.
 _Avoid_: Supported model, known model
 
 **model metadata**:

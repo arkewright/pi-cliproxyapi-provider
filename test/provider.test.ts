@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { clampThinkingLevel } from "@earendil-works/pi-ai/models";
+import { resolveGoogleThinkingLevel } from "@earendil-works/pi-ai/api/google-shared";
+import { getModelCapabilityOverrides, HOST_GOOGLE_SUPPORTS_THINKING_COMPAT, HOST_GOOGLE_SUPPORTS_XHIGH } from "../src/model-capabilities.ts";
 import { buildProviderModels, PI_MODEL_DEFAULTS } from "../src/provider.ts";
 import type { CpaModel } from "../src/cpa.ts";
 import type { ModelsDevMetadata } from "../src/types.ts";
@@ -186,7 +189,7 @@ test("routes the Codex GPT families through the Responses API with their canonic
     { id: "gpt-5.60" },
     { id: "gpt-5.4x" },
     { id: "chatgpt-5.5" },
-    { id: "gemini-3-pro" },
+    { id: "qwen3-coder" },
   ], {}, {});
   assert.deepEqual(lookalikes.models.map((model) => model.api), [undefined, undefined, undefined, undefined]);
 
@@ -272,14 +275,146 @@ test("routes every catalog Claude model through the Anthropic Messages API", () 
   }
 });
 
-test("leaves non-Claude, non-Codex-Responses models on the provider default API", () => {
+test("routes Gemini models to google-generative-ai and Grok models to openai-responses in auto mode", () => {
+  const geminiAndGrokCatalog = {
+    "google/gemini-4-neon": {
+      id: "google/gemini-4-neon",
+      name: "Gemini 4 Neon",
+      reasoning: true,
+      reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 1048576, output: 65536 },
+    },
+    "google/gemini-helium": {
+      id: "google/gemini-helium",
+      name: "Gemini Helium",
+      reasoning: true,
+      reasoning_options: [{ type: "effort", values: ["minimal", "low", "medium", "high", "xhigh"] }],
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 1048576, output: 65536 },
+    },
+    "xai/grok-4.7": {
+      id: "xai/grok-4.7",
+      name: "Grok 4.7",
+      reasoning: true,
+      reasoning_options: [{ type: "effort", values: ["low", "medium", "high", "xhigh"] }],
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 500000, output: 500000 },
+    },
+  };
+
   const result = buildProviderModels([
-    { id: "gemini-3-pro" },
+    { id: "gemini-4-neon", owned_by: "google" },
+    { id: "gemini-helium", owned_by: "google" },
+    { id: "0xdev/gemini-3-pro" },
+    { id: "grok-4.7", owned_by: "xai" },
+    { id: "0xdev/grok-3" },
+  ], geminiAndGrokCatalog, {});
+
+  assert.equal(result.models[0].api, "google-generative-ai");
+  const expectedXhigh = HOST_GOOGLE_SUPPORTS_XHIGH ? "xhigh" : null;
+  assert.deepEqual(result.models[0].thinkingLevelMap, {
+    off: null,
+    minimal: null,
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: expectedXhigh,
+    max: null,
+  });
+  // Must clamp and resolve without throwing on the active host's Google driver for every level including xhigh & max.
+  for (const requested of ["low", "medium", "high", "xhigh", "max"] as const) {
+    const clamped = clampThinkingLevel({ ...result.models[0], provider: "cpa" } as any, requested);
+    assert.doesNotThrow(() => resolveGoogleThinkingLevel({ ...result.models[0], provider: "cpa" } as any, clamped));
+  }
+  if (HOST_GOOGLE_SUPPORTS_THINKING_COMPAT) {
+    assert.deepEqual(result.models[0].compat, {
+      thinkingConfig: "level",
+      requiresToolCallId: true,
+    });
+  } else {
+    assert.equal(result.models[0].compat, undefined);
+  }
+
+  assert.equal(result.models[1].api, "google-generative-ai");
+  assert.equal(result.models[1].thinkingLevelMap?.minimal, "minimal");
+  assert.equal(result.models[1].thinkingLevelMap?.xhigh, expectedXhigh);
+
+  // Also verify Pi >=1.11 capability flags when host supports Google xhigh & thinkingConfig compat.
+  const modernCaps = getModelCapabilityOverrides({
+    availableModelId: "gemini-helium",
+    metadataModelId: "google/gemini-helium",
+    metadata: geminiAndGrokCatalog["google/gemini-helium"],
+    catalog: geminiAndGrokCatalog,
+    googleSupportsXhigh: true,
+    googleSupportsThinkingCompat: true,
+  });
+  assert.equal(modernCaps.thinkingLevelMap?.xhigh, "xhigh");
+  assert.deepEqual(modernCaps.compat, {
+    thinkingConfig: "level",
+    requiresToolCallId: true,
+  });
+
+  assert.equal(result.models[2].api, "google-generative-ai");
+  assert.equal(result.models[2].reasoning, true);
+  // Unmatched Gemini 3+/4+ models must get a safe fallback thinkingLevelMap with off: null.
+  assert.deepEqual(result.models[2].thinkingLevelMap, {
+    off: null,
+    minimal: null,
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: null,
+    max: null,
+  });
+
+  assert.equal(result.models[3].api, "openai-responses");
+  assert.deepEqual(result.models[3].thinkingLevelMap, {
+    off: null,
+    minimal: null,
+    low: "low",
+    medium: "medium",
+    high: "high",
+    xhigh: "xhigh",
+    max: null,
+  });
+  assert.equal(result.models[4].api, "openai-responses");
+});
+
+test("pins all models to the configured per-provider API interface when not auto", () => {
+  const mixed = [
+    { id: "claude-opus-5" },
+    { id: "gemini-4-carbon" },
+    { id: "gpt-5.6-sol" },
+    { id: "grok-4.7" },
+    { id: "qwen3-coder" },
+  ];
+
+  for (const apiInterface of [
+    "openai-completions",
+    "openai-responses",
+    "anthropic-messages",
+    "google-generative-ai",
+  ] as const) {
+    const built = buildProviderModels(mixed, {}, {}, "canonical", {}, "openrouter", apiInterface);
+    for (const model of built.models) {
+      assert.equal(model.api, apiInterface, `${model.id} should be pinned to ${apiInterface}`);
+    }
+  }
+});
+
+test("leaves non-Claude, non-Gemini, non-Grok, non-Codex-Responses models on the provider default API", () => {
+  const result = buildProviderModels([
+    { id: "qwen3-coder" },
     { id: "gpt-5.2" },
     { id: "gpt-image-2" },
     { id: "codex-auto-review" },
     { id: "not-claude-opus" },
     { id: "claudette-1" },
+    { id: "not-gemini-3" },
+    { id: "geminian-1" },
+    { id: "not-grok-4" },
+    { id: "grokker-1" },
   ], {}, {});
 
   for (const model of result.models) {

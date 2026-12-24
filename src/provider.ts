@@ -7,6 +7,7 @@ import type {
   InputModality,
   ModelsDevCatalog,
   ModelsDevMetadata,
+  ProviderApiInterface,
   ProviderModelConfigLike,
   ProviderModelOverrides,
 } from "./types.ts";
@@ -75,15 +76,17 @@ function modelFromMetadata(
   metadata: ModelsDevMetadata,
   catalog: ModelsDevCatalog,
   gpt56ContextWindow: Gpt56ContextWindowMode,
+  apiInterface: ProviderApiInterface,
 ): ProviderModelConfigLike {
   const capabilityContext = {
     availableModelId: cpaModel.id,
     metadataModelId: metadata.id,
     metadata,
     catalog,
+    apiInterface,
   };
   const capabilityOverrides = getModelCapabilityOverrides(capabilityContext);
-  const api = getModelApiOverride(capabilityContext);
+  const api = getModelApiOverride(capabilityContext, apiInterface);
 
   return {
     id: cpaModel.id,
@@ -92,6 +95,9 @@ function modelFromMetadata(
     ...(api ? { api } : {}),
     ...(capabilityOverrides.thinkingLevelMap
       ? { thinkingLevelMap: capabilityOverrides.thinkingLevelMap }
+      : {}),
+    ...(capabilityOverrides.compat
+      ? { compat: { ...capabilityOverrides.compat } }
       : {}),
     input: inputFromMetadata(metadata),
     cost: costFromMetadata(metadata),
@@ -108,10 +114,14 @@ function cloneModelDefaults(): typeof PI_MODEL_DEFAULTS {
   };
 }
 
-function defaultModel(cpaModel: CpaModel, gpt56ContextWindow: Gpt56ContextWindowMode): ProviderModelConfigLike {
-  const modelContext = { availableModelId: cpaModel.id };
+function defaultModel(
+  cpaModel: CpaModel,
+  gpt56ContextWindow: Gpt56ContextWindowMode,
+  apiInterface: ProviderApiInterface,
+): ProviderModelConfigLike {
+  const modelContext = { availableModelId: cpaModel.id, apiInterface };
   const capabilityOverrides = getModelCapabilityOverrides(modelContext);
-  const api = getModelApiOverride(modelContext);
+  const api = getModelApiOverride(modelContext, apiInterface);
 
   return {
     id: cpaModel.id,
@@ -149,6 +159,15 @@ function applyModelOverride(
   };
 }
 
+export function filterEnabledProviderModels(
+  models: ProviderModelConfigLike[],
+  disabledModels?: readonly string[],
+): ProviderModelConfigLike[] {
+  if (!disabledModels || disabledModels.length === 0) return models;
+  const disabled = new Set(disabledModels);
+  return models.filter((model) => !disabled.has(model.id));
+}
+
 export function buildUnavailableProviderModels(id = "login-required"): ProviderModelConfigLike[] {
   return [{ id, name: id, ...cloneModelDefaults() }];
 }
@@ -160,6 +179,7 @@ export function buildProviderModels(
   gpt56ContextWindow: Gpt56ContextWindowMode = "canonical",
   overrides: ProviderModelOverrides = {},
   metadataFallbackProvider: string | null = "openrouter",
+  apiInterface: ProviderApiInterface = "auto",
 ): BuildProviderModelsResult {
   const matchMethods = emptyMatchMethods();
   const unmatchedModelIds: string[] = [];
@@ -169,13 +189,13 @@ export function buildProviderModels(
     const match = findMetadataMatch(cpaModel, catalog, aliases, metadataFallbackProvider);
     if (!match) {
       unmatchedModelIds.push(cpaModel.id);
-      return applyModelOverride(defaultModel(cpaModel, gpt56ContextWindow), overrides);
+      return applyModelOverride(defaultModel(cpaModel, gpt56ContextWindow, apiInterface), overrides);
     }
 
     enriched += 1;
     matchMethods[match.method] += 1;
     return applyModelOverride(
-      modelFromMetadata(cpaModel, match.metadata, catalog, gpt56ContextWindow),
+      modelFromMetadata(cpaModel, match.metadata, catalog, gpt56ContextWindow, apiInterface),
       overrides,
     );
   });

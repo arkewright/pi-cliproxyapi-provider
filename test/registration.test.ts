@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { anthropicBaseUrl, buildProviderRegistration } from "../src/registration.ts";
+import { anthropicBaseUrl, buildProviderRegistration, geminiBaseUrl } from "../src/registration.ts";
 import type { ProviderModelConfigLike } from "../src/types.ts";
 
 test("uses environment API key placeholder when auth is required", () => {
@@ -186,4 +186,120 @@ test("forces Authorization header off when auth is disabled", () => {
 
   assert.equal(registration.config.apiKey, "cliproxyapi-no-auth");
   assert.equal(registration.config.authHeader, false);
+});
+
+test("derives /v1beta model base URL for Gemini models in auto mode while disabling strict tool-schema rewrite", () => {
+  const registration = registrationForModels([
+    { ...claudeModel("gemini-4-carbon", { thinkingConfig: "level", requiresToolCallId: true } as any), api: "google-generative-ai" },
+    { ...claudeModel("gemini-3-pro"), api: "google-generative-ai" },
+    claudeModel("claude-opus-5"),
+  ]);
+
+  assert.equal(registration.config.api, "openai-completions");
+  assert.equal(registration.config.baseUrl, "http://localhost:8317/v1");
+  assert.equal(registration.config.models?.[0]?.api, "google-generative-ai");
+  assert.equal(registration.config.models?.[0]?.baseUrl, "http://localhost:8317/v1beta");
+  assert.deepEqual(registration.config.models?.[0]?.compat, {
+    thinkingConfig: "level",
+    requiresToolCallId: true,
+    supportsStrictMode: false,
+  });
+  assert.deepEqual(registration.config.models?.[1]?.compat, {
+    supportsStrictMode: false,
+  });
+  assert.equal(registration.config.models?.[2]?.baseUrl, "http://localhost:8317");
+});
+
+test("isolates secondary provider env API key placeholders and supports header-only auth", () => {
+  const secondary = buildProviderRegistration({
+    providerName: "cpb",
+    baseUrl: "http://other-host:8317/v1",
+    authRequired: true,
+    authHeader: true,
+    headers: {},
+    modelsDevEnabled: false,
+    metadataFallbackProvider: "openrouter",
+    modelAliases: {},
+    modelOverrides: {},
+  }, [], undefined, { isolateSecondaryEnvApiKey: true });
+  assert.equal(secondary.config.apiKey, "$CLIPROXYAPI_CPB_API_KEY");
+
+  const headerOnly = buildProviderRegistration({
+    providerName: "cpb",
+    baseUrl: "http://other-host:8317/v1beta",
+    apiInterface: "google-generative-ai",
+    authRequired: true,
+    authHeader: false,
+    headers: { "X-Goog-Api-Key": "custom-header-key" },
+    modelsDevEnabled: false,
+    metadataFallbackProvider: "openrouter",
+    modelAliases: {},
+    modelOverrides: {},
+  }, [], undefined, { isolateSecondaryEnvApiKey: true });
+  assert.equal(headerOnly.config.apiKey, "cliproxyapi-header-auth");
+  assert.deepEqual(headerOnly.config.headers, { "X-Goog-Api-Key": "custom-header-key" });
+});
+
+test("normalizes bare root baseUrl to /v1 for OpenAI/Responses while keeping root for Anthropic and /v1beta for Gemini", () => {
+  const rootOpenAi = buildProviderRegistration({
+    providerName: "cpa",
+    baseUrl: "http://localhost:8317",
+    apiInterface: "openai-responses",
+    authRequired: false,
+    authHeader: false,
+    headers: {},
+    modelsDevEnabled: false,
+    metadataFallbackProvider: "openrouter",
+    modelAliases: {},
+    modelOverrides: {},
+  }, []);
+  assert.equal(rootOpenAi.config.baseUrl, "http://localhost:8317/v1");
+});
+
+test("configures provider-level API and base URL when apiInterface is pinned", () => {
+  const geminiReg = buildProviderRegistration({
+    providerName: "cpb",
+    baseUrl: "http://localhost:8317/v1",
+    apiInterface: "google-generative-ai",
+    authRequired: true,
+    authHeader: true,
+    headers: {},
+    modelsDevEnabled: true,
+    metadataFallbackProvider: "openrouter",
+    modelAliases: {},
+    modelOverrides: {},
+  }, [{
+    id: "gemini-4-carbon",
+    name: "Gemini 4 Carbon",
+    api: "google-generative-ai",
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 1048576,
+    maxTokens: 32768,
+  }]);
+  assert.equal(geminiReg.config.api, "google-generative-ai");
+  assert.equal(geminiReg.config.baseUrl, "http://localhost:8317/v1beta");
+  assert.equal(geminiReg.config.models?.[0]?.baseUrl, undefined);
+
+  const claudeReg = buildProviderRegistration({
+    providerName: "cpc",
+    baseUrl: "http://localhost:8317/v1",
+    apiInterface: "anthropic-messages",
+    authRequired: true,
+    authHeader: true,
+    headers: {},
+    modelsDevEnabled: true,
+    metadataFallbackProvider: "openrouter",
+    modelAliases: {},
+    modelOverrides: {},
+  }, [claudeModel("claude-opus-5")]);
+  assert.equal(claudeReg.config.api, "anthropic-messages");
+  assert.equal(claudeReg.config.baseUrl, "http://localhost:8317");
+  assert.equal(claudeReg.config.models?.[0]?.baseUrl, undefined);
+  assert.equal((claudeReg.config.models?.[0]?.compat as any)?.forceAdaptiveThinking, true);
+
+  assert.equal(geminiBaseUrl("http://localhost:8317/v1"), "http://localhost:8317/v1beta");
+  assert.equal(geminiBaseUrl("http://localhost:8317/v1beta/"), "http://localhost:8317/v1beta");
+  assert.equal(geminiBaseUrl("https://cpa.example.com/proxy"), "https://cpa.example.com/proxy/v1beta");
 });
